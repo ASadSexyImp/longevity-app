@@ -7,6 +7,12 @@
   - NCD_PAC         Insufficient physical activity, adults 18+ (%)
   - NCD_BMI_MEAN    Mean BMI among adults (age-standardized)
   - NCD_DIABETES_PREVALENCE_CRUDE  Diabetes prevalence, crude (%)
+  - NCD_BMI_30A     Obesity among adults, BMI>=30 (age-standardized, %)
+  - BP_04           Raised blood pressure (age-standardized, %)
+
+  交絡因子 (World Bank Open Data, 2022年):
+  - NY.GDP.PCAP.CD  GDP per capita (current US$)
+  - SH.XPD.CHEX.PC.CD  Current health expenditure per capita (current US$)
 
 データ出典:
   - World Health Organization, Global Health Observatory data repository
@@ -43,7 +49,30 @@ INDICATORS = {
     "NCD_PAC": ("inactivity", "Insufficient physical activity, adults (%)", None),
     "NCD_BMI_MEAN": ("bmi", "Mean BMI among adults (kg/m2)", None),
     "NCD_DIABETES_PREVALENCE_CRUDE": ("diabetes", "Diabetes prevalence, crude (%)", None),
+    "NCD_BMI_30A": ("obesity", "Obesity among adults, BMI>=30 (age-standardized) (%)", "SEX_BTSX"),
+    "BP_04": ("raised_bp", "Raised blood pressure (age-standardized) (%)", "SEX_BTSX"),
 }
+
+# World Bank: iso3 -> {col: value} (2022年)
+WORLD_BANK = {
+    "NY.GDP.PCAP.CD": "gdp_pc",
+    "SH.XPD.CHEX.PC.CD": "health_exp_pc",
+}
+
+
+def fetch_world_bank() -> dict[str, dict[str, float]]:
+    """World Bank Open Data API から 2022年のGDP・医療費 1人あたりを取得する。"""
+    out: dict[str, dict[str, float]] = defaultdict(dict)
+    for ind, col in WORLD_BANK.items():
+        url = (f"https://api.worldbank.org/v2/country/all/indicator/{ind}"
+               f"?format=json&date=2022&per_page=20000")
+        data = _get_json(url)
+        for row in data[1] if len(data) > 1 else []:
+            if row.get("countryiso3code") and row.get("value") is not None:
+                out[row["countryiso3code"]][col] = float(row["value"])
+        print(f"  world bank {ind}: {len(data[1]) if len(data) > 1 else 0} rows")
+        time.sleep(1)
+    return out
 
 
 def _get_json(url: str) -> dict:
@@ -110,9 +139,13 @@ def main() -> None:
             table[country].setdefault(col, {})[int(year)] = float(val)
         time.sleep(1)
 
+    print("fetching World Bank indicators ...")
+    wb = fetch_world_bank()
+
     OUT_DIR.mkdir(exist_ok=True)
     out_path = OUT_DIR / "country_dataset.csv"
-    cols = ["iso3", "country", "year"] + [v[0] for v in INDICATORS.values()]
+    wb_cols = list(WORLD_BANK.values())
+    cols = ["iso3", "country", "year"] + [v[0] for v in INDICATORS.values()] + wb_cols
     with out_path.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=cols)
         writer.writeheader()
@@ -125,6 +158,9 @@ def main() -> None:
                     latest = max(yrs)
                     row[col] = yrs[latest]
                     row["year"] = latest
+            for col in wb_cols:
+                if col in wb.get(iso3, {}):
+                    row[col] = wb[iso3][col]
             writer.writerow(row)
     print(f"wrote {out_path} ({len(table)} countries)")
 

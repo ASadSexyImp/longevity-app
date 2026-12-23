@@ -9,11 +9,12 @@
   - 予測ターゲット:
       life_exp : 出生時の期待寿命 (WHOSIS_000001)
       hale     : 健康期待寿命 (WHOSIS_000002)
-  - 特徴量 (いずれもユーザーが入力できる生活習慣系指標):
-      alcohol_l : 1人あたり年間アルコール消費量 (L, 15+)
-      inactivity: 成人の身体活動不足率 (%)
-      bmi       : 成人の平均 BMI
-      diabetes  : 糖尿病有病率 (crude, %)
+  - 特徴量:
+      生活習慣・健康状態: alcohol_l (飲酒 L), inactivity (身体活動不足率 %),
+        bmi (平均 BMI), obesity (肥満率 %), raised_bp (高血圧率 %),
+        diabetes (糖尿病有病率 %)
+      環境 (交絡因子): gdp_pc (GDP 1人あたり US$), health_exp_pc (医療費 1人あたり US$)
+    ※ 生活習慣だけでは富裕国バイアスが入るため、環境指標を併せて扱う。
 
 出力: model/bundle.joblib  (推論に使うモデル一式 + 評価結果 + 比較用データ)
 
@@ -38,7 +39,11 @@ MODEL_DIR = ROOT / "model"
 sys.path.insert(0, str(ROOT / "data"))
 from country_names import ja_name  # noqa: E402
 
-FEATURES = ["alcohol_l", "inactivity", "bmi", "diabetes"]
+# 生活習慣・健康状態 (ユーザーがスライダーで操作する指標)
+LIFESTYLE_FEATURES = ["alcohol_l", "inactivity", "bmi", "obesity", "raised_bp", "diabetes"]
+# 環境 (国レベルの交絡因子。生活習慣だけでは富裕国バイアスが入るため併せて扱う)
+ENV_FEATURES = ["gdp_pc", "health_exp_pc"]
+FEATURES = LIFESTYLE_FEATURES + ENV_FEATURES
 TARGETS = ["life_exp", "hale"]
 
 PARAM_GRID = {
@@ -102,9 +107,12 @@ def main() -> None:
         models[target] = model
         all_metrics[target] = metrics
 
-    # 特徴量重要度（life_exp モデル）
-    imp = dict(zip(FEATURES, models["life_exp"].feature_importances_.round(4)))
-    print("\nfeature importances (life_exp):", imp)
+    # 特徴量重要度（両モデル）
+    importances = {
+        target: dict(zip(FEATURES, models[target].feature_importances_.round(4)))
+        for target in TARGETS
+    }
+    print("\nfeature importances:", importances)
 
     MODEL_DIR.mkdir(exist_ok=True)
     bundle = {
@@ -112,7 +120,8 @@ def main() -> None:
         "targets": TARGETS,
         "models": models,
         "metrics": all_metrics,
-        "feature_importances": imp,
+        "feature_importances": importances,
+        "feature_groups": {"lifestyle": LIFESTYLE_FEATURES, "environment": ENV_FEATURES},
         "country_table": df[
             ["iso3", "country_ja", "year", *FEATURES, *TARGETS]
         ].to_dict(orient="records"),
