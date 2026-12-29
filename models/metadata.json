@@ -13,19 +13,51 @@
     "life_exp",
     "hale"
   ],
-  "feature_groups": {
-    "lifestyle": [
-      "alcohol_l",
-      "inactivity",
-      "bmi",
-      "obesity",
-      "raised_bp",
-      "diabetes"
-    ],
-    "environment": [
-      "gdp_pc",
-      "health_exp_pc"
-    ]
+  "metrics": {
+    "life_exp": {
+      "cv_mae": 2.7132359403731154,
+      "cv_r2": 0.6976720137863718,
+      "best_params": {
+        "max_depth": null,
+        "min_samples_leaf": 2,
+        "n_estimators": 400
+      },
+      "n_train": 175,
+      "baseline_mae": 5.764943673469387
+    },
+    "hale": {
+      "cv_mae": 2.3641700600740743,
+      "cv_r2": 0.6690502466446313,
+      "best_params": {
+        "max_depth": 10,
+        "min_samples_leaf": 2,
+        "n_estimators": 400
+      },
+      "n_train": 175,
+      "baseline_mae": 4.719248979591836
+    }
+  },
+  "feature_importances": {
+    "life_exp": {
+      "alcohol_l": 0.0236,
+      "inactivity": 0.0874,
+      "bmi": 0.0222,
+      "obesity": 0.0267,
+      "raised_bp": 0.0553,
+      "diabetes": 0.0406,
+      "gdp_pc": 0.2321,
+      "health_exp_pc": 0.512
+    },
+    "hale": {
+      "alcohol_l": 0.0274,
+      "inactivity": 0.0714,
+      "bmi": 0.0255,
+      "obesity": 0.0355,
+      "raised_bp": 0.0546,
+      "diabetes": 0.042,
+      "gdp_pc": 0.2595,
+      "health_exp_pc": 0.4842
+    }
   },
   "country_table": [
     {
@@ -2654,51 +2686,5 @@
       "hale": 52.5
     }
   ],
-  "metrics": {
-    "life_exp": {
-      "cv_mae": 2.7132359403731146,
-      "cv_r2": 0.6976720137863717,
-      "best_params": {
-        "max_depth": null,
-        "min_samples_leaf": 2,
-        "n_estimators": 400
-      },
-      "n_train": 175,
-      "baseline_mae": 5.764943673469387
-    },
-    "hale": {
-      "cv_mae": 2.3641700600740743,
-      "cv_r2": 0.6690502466446313,
-      "best_params": {
-        "max_depth": 10,
-        "min_samples_leaf": 2,
-        "n_estimators": 400
-      },
-      "n_train": 175,
-      "baseline_mae": 4.719248979591836
-    }
-  },
-  "feature_importances": {
-    "life_exp": {
-      "alcohol_l": 0.0236,
-      "inactivity": 0.0874,
-      "bmi": 0.0222,
-      "obesity": 0.0267,
-      "raised_bp": 0.0553,
-      "diabetes": 0.0406,
-      "gdp_pc": 0.2321,
-      "health_exp_pc": 0.512
-    },
-    "hale": {
-      "alcohol_l": 0.0274,
-      "inactivity": 0.0714,
-      "bmi": 0.0255,
-      "obesity": 0.0355,
-      "raised_bp": 0.0546,
-      "diabetes": 0.042,
-      "gdp_pc": 0.2595,
-      "health_exp_pc": 0.4842
-    }
-  },
-  "trained_on": "2026-12-23T22:27:39.339744+09:00"
+  "trained_on": "2026-12-29T23:11:04.929074+09:00"
 }

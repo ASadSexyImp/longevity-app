@@ -1,40 +1,48 @@
-"""長寿予測モデルの学習・評価スクリプト.
+"""長寿予測モデルの学習・評価・エクスポートスクリプト.
 
 データ: data/country_dataset.csv (scripts/fetch_data.py で生成)
   - 出典: World Health Organization (WHO) Global Health Observatory
     https://www.who.int/data/gho  (国別・最新年、約 190 地域)
+  - 環境指標: World Bank Open Data (GDP・医療費 1人あたり)
 
 モデル: scikit-learn RandomForestRegressor
-  - GridSearchCV (5-fold) でハイパーパラメータ最適化
-  - 予測ターゲット:
-      life_exp : 出生時の期待寿命 (WHOSIS_000001)
-      hale     : 健康期待寿命 (WHOSIS_000002)
+  - GridSearchCV (5-fold KFold, neg_mean_absolute_error) で最適化
+  - 予測ターゲット: life_exp (出生時期待寿命) / hale (健康期待寿命)
   - 特徴量:
-      生活習慣・健康状態: alcohol_l (飲酒 L), inactivity (身体活動不足率 %),
-        bmi (平均 BMI), obesity (肥満率 %), raised_bp (高血圧率 %),
-        diabetes (糖尿病有病率 %)
-      環境 (交絡因子): gdp_pc (GDP 1人あたり US$), health_exp_pc (医療費 1人あたり US$)
+      生活習慣・健康状態: alcohol_l, inactivity, bmi, obesity, raised_bp, diabetes
+      環境 (交絡因子): gdp_pc, health_exp_pc
     ※ 生活習慣だけでは富裕国バイアスが入るため、環境指標を併せて扱う。
 
-出力: model/bundle.joblib  (推論に使うモデル一式 + 評価結果 + 比較用データ)
+評価: 5-fold 交差検証の cross_val_predict による MAE / R² と、
+  「平均値予測」ベースラインとの差を表示する。
 
-実行: python train.py   (リポジトリ直下から)
+書き出し:
+  models/forests.npz     決定木構造 (feature / threshold / left / right / value / tree_start)
+  models/metadata.json   特徴量名・国別データ・評価指標
+
+  sklearn の pickle (joblib) は sklearn / numpy のバージョン間に互換性保証が
+  なく、学習環境とデプロイ先 (Streamlit Cloud) のバージョンが異なると
+  読み込みに失敗する。そのため、決定木構造だけを安定した数値配列形式
+  (NPZ) に書き出し、アプリ側では sklearn を使わず純粋な numpy コードで
+  推論 (決定木を walk) を実行する。
+
+実行: python models/model.py   (リポジトリ直下から)
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
 from sklearn.ensemble import RandomForestRegressor
 from sklearn.metrics import mean_absolute_error, r2_score
-from sklearn.model_selection import GridSearchCV, KFold
+from sklearn.model_selection import KFold, GridSearchCV, cross_val_predict
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 DATA_PATH = ROOT / "data" / "country_dataset.csv"
-MODEL_DIR = ROOT / "model"
+MODEL_DIR = Path(__file__).resolve().parent  # models/
 
 sys.path.insert(0, str(ROOT / "data"))
 from country_names import ja_name  # noqa: E402
@@ -75,8 +83,6 @@ def train_target(df: pd.DataFrame, target: str) -> tuple[object, dict]:
     best = grid.best_estimator_
 
     # 5-fold 交差検証による一般化性能（交差予測ベース）
-    from sklearn.model_selection import cross_val_predict
-
     pred = cross_val_predict(best, X, y, cv=KFold(n_splits=5, shuffle=True, random_state=42))
     metrics = {
         "cv_mae": float(mean_absolute_error(y, pred)),
@@ -91,13 +97,35 @@ def train_target(df: pd.DataFrame, target: str) -> tuple[object, dict]:
     return best, metrics
 
 
+def export_forest(model, prefix: str, store: dict) -> None:
+    """RandomForest の各決定木を平たんな配列に連結して store に追加する."""
+    feats, thrs, lefts, rights, vals = [], [], [], [], []
+    starts = []
+    pos = 0
+    for est in model.estimators_:
+        t = est.tree_
+        n = t.node_count
+        starts.append(pos)
+        feats.append(t.feature.astype(np.int32))
+        thrs.append(t.threshold.astype(np.float64))
+        lefts.append(t.children_left.astype(np.int32))
+        rights.append(t.children_right.astype(np.int32))
+        vals.append(t.value[:, 0, 0].astype(np.float64))
+        pos += n
+    store[f"{prefix}__feature"] = np.concatenate(feats)
+    store[f"{prefix}__threshold"] = np.concatenate(thrs)
+    store[f"{prefix}__left"] = np.concatenate(lefts)
+    store[f"{prefix}__right"] = np.concatenate(rights)
+    store[f"{prefix}__value"] = np.concatenate(vals)
+    store[f"{prefix}__tree_start"] = np.array(starts, dtype=np.int64)
+
+
 def main() -> None:
     df = load_data()
     print(f"training rows: {len(df)}, countries: {df['iso3'].nunique()}")
-    print(df[FEATURES + TARGETS].describe().round(2).to_string())
 
-    models: dict[str, object] = {}
-    all_metrics: dict[str, dict] = {}
+    models: dict = {}
+    all_metrics: dict = {}
     for target in TARGETS:
         print(f"\n=== training model for {target} ===")
         model, metrics = train_target(df, target)
@@ -107,30 +135,33 @@ def main() -> None:
         models[target] = model
         all_metrics[target] = metrics
 
-    # 特徴量重要度（両モデル）
     importances = {
         target: dict(zip(FEATURES, models[target].feature_importances_.round(4)))
         for target in TARGETS
     }
     print("\nfeature importances:", importances)
 
-    MODEL_DIR.mkdir(exist_ok=True)
-    bundle = {
+    # --- 書き出し (バージョン非依存の NPZ + metadata.json) ---
+    store: dict[str, np.ndarray] = {}
+    for target in TARGETS:
+        export_forest(models[target], target, store)
+    np.savez_compressed(MODEL_DIR / "forests.npz", **store)
+
+    meta = {
         "features": FEATURES,
         "targets": TARGETS,
-        "models": models,
         "metrics": all_metrics,
         "feature_importances": importances,
-        "feature_groups": {"lifestyle": LIFESTYLE_FEATURES, "environment": ENV_FEATURES},
-        "country_table": df[
-            ["iso3", "country_ja", "year", *FEATURES, *TARGETS]
-        ].to_dict(orient="records"),
+        "country_table": df[["iso3", "country_ja", "year", *FEATURES, *TARGETS]].to_dict(orient="records"),
         "trained_on": pd.Timestamp.now(tz="Asia/Tokyo").isoformat(),
     }
-    out = MODEL_DIR / "bundle.joblib"
-    joblib.dump(bundle, out, compress=3)
-    print(f"\nsaved {out} ({out.stat().st_size / 1024:.0f} KB)")
+    (MODEL_DIR / "metadata.json").write_text(
+        json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    for f in ["forests.npz", "metadata.json"]:
+        p = MODEL_DIR / f
+        print(f"wrote {p} ({p.stat().st_size / 1e6:.2f} MB)")
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
