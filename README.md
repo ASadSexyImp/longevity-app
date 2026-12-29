@@ -28,7 +28,11 @@
 - 評価（交差検証、187 地域）:
   - 期待寿命: MAE ≈ 3.9 年（ベースライン平均値予測 5.6 年）、R² ≈ 0.45
   - 健康期待寿命: MAE ≈ 3.4 年（ベースライン 4.6 年）
-- 学習済みモデルは `model/bundle.joblib` として同梱（再生成も可: `python train.py`）
+- 学習済みモデルの決定木構造は `scripts/export_model.py` で
+  `model/forests.npz` + `model/metadata.json` （バージョン非依存の数値配列形式）に変換して同梱。
+  **推論は sklearn ではなく自前 numpy コード**（app.py の `forest_predict`）で実行するため、
+  実行環境の sklearn / numpy バージョンに依存しない。
+  （pickle 形式の `bundle.joblib` はバージョン間互換性が保証されないため .gitignore 済み）
 
 ## 使い方
 
@@ -40,6 +44,7 @@ pip install -r requirements.txt
 # (任意) データを最新に更新して再学習
 python scripts/fetch_data.py
 python train.py
+python scripts/export_model.py  # npz 形式に変換
 
 # アプリ起動
 streamlit run app.py
@@ -57,9 +62,11 @@ streamlit run app.py
 app.py                    # Streamlit アプリ（モデル読み込み → 推論 → 表示）
 train.py                  # モデルの学習・評価スクリプト
 scripts/fetch_data.py     # WHO GHO API からのデータ取得
+scripts/export_model.py   # 学習済みモデルを .npz に書き出し
 data/country_dataset.csv  # 学習に使ったデータセット
 data/country_names.py     # ISO3 → 日本語名マップ
-model/bundle.joblib       # 学習済みモデル一式
+model/forests.npz         # 学習済みモデル（決定木構造・数値配列形式）
+model/metadata.json       # 特徴量名・国別データ・評価指標
 requirements.txt
 ```
 

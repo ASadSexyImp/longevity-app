@@ -1,8 +1,13 @@
-"""長寿予測アプリ — Streamlit フロントエンド (v2).
+"""長寿予測アプリ — Streamlit フロントエンド (v3).
 
-WHO GHO + World Bank の国別データで学習した RandomForest モデル
-(model/bundle.joblib) を読み込み、「国の環境 × 生活習慣シナリオ」に対する
-期待寿命・健康期待寿命を予測する。
+WHO GHO + World Bank の国別データで学習した RandomForest モデルの
+決定木構造 (model/forests.npz) を読み込み、「国の環境 × 生活習慣シナリオ」
+に対する期待寿命・健康期待寿命を予測する。
+
+推論は sklearn ではなく**自前の numpy コード**で決定木を_walkして実行する。
+pickle 形式のモデルファイルは sklearn / numpy のバージョン間に互換性保証が
+なく、学習環境とデプロイ先 (Streamlit Cloud) のバージョンが異なると
+読み込みに失敗するため、安定した数値配列形式 (NPZ) を使用する。
 
 特徴量は「環境」(GDP・医療費 1人あたり) と「生活習慣・健康状態」
 (飲酒・運動不足・BMI・肥満・高血圧・糖尿病) に分けている。
@@ -12,27 +17,59 @@ WHO GHO + World Bank の国別データで学習した RandomForest モデル
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
-import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
 
-MODEL_PATH = Path(__file__).resolve().parent / "model" / "bundle.joblib"
+MODEL_DIR = Path(__file__).resolve().parent / "model"
 
 st.set_page_config(page_title="長寿予測アプリ", page_icon="🏃", layout="wide")
 
 
 @st.cache_resource
-def load_bundle() -> dict:
-    return joblib.load(MODEL_PATH)
+def load_model():
+    npz = np.load(MODEL_DIR / "forests.npz")
+    arrays = {k: npz[k] for k in npz.files}
+    meta = json.loads((MODEL_DIR / "metadata.json").read_text(encoding="utf-8"))
+    return arrays, meta
 
 
-bundle = load_bundle()
-FEATURES: list[str] = bundle["features"]
-country_table = pd.DataFrame(bundle["country_table"])
+arrays, meta = load_model()
+FEATURES: list[str] = meta["features"]
+country_table = pd.DataFrame(meta["country_table"])
 LOG_FEATURES = {"gdp_pc", "health_exp_pc"}
+
+
+def forest_predict(prefix: str, x: np.ndarray) -> np.ndarray:
+    """書き出した決定木を1本ずつ_walkし、木ごとの予測値を返す (純 numpy)."""
+    feature = arrays[f"{prefix}__feature"]
+    threshold = arrays[f"{prefix}__threshold"]
+    left = arrays[f"{prefix}__left"]
+    right = arrays[f"{prefix}__right"]
+    value = arrays[f"{prefix}__value"]
+    tree_start = arrays[f"{prefix}__tree_start"]
+
+    per_tree = np.empty(len(tree_start))
+    for i in range(len(tree_start)):
+        base = tree_start[i]
+        node = 0
+        while left[base + node] >= 0:  # 葉ノードまで分岐
+            if x[feature[base + node]] <= threshold[base + node]:
+                node = left[base + node]
+            else:
+                node = right[base + node]
+        per_tree[i] = value[base + node]
+    return per_tree
+
+
+def predict_with_spread(prefix: str, x: np.ndarray) -> tuple[float, float, float]:
+    """各決定木で予測し、中央値と 10-90 パーセンタイル帯を返す."""
+    per_tree = forest_predict(prefix, x)
+    return float(np.median(per_tree)), float(np.percentile(per_tree, 10)), float(np.percentile(per_tree, 90))
+
 
 # ---------- サイドバー: 入力 ----------
 st.sidebar.header("🎚️ シナリオ入力")
@@ -92,14 +129,8 @@ user_input = np.array([[{"alcohol_l": alcohol_l, "inactivity": inactivity, "bmi"
 
 
 # ---------- 予測 ----------
-def predict_with_spread(model, X: np.ndarray) -> tuple[float, float, float]:
-    """RandomForest の各決定木で予測し、中央値と 10-90 パーセンタイル帯を返す."""
-    per_tree = np.array([est.predict(X)[0] for est in model.estimators_])
-    return float(np.median(per_tree)), float(np.percentile(per_tree, 10)), float(np.percentile(per_tree, 90))
-
-
-life_pred, life_lo, life_hi = predict_with_spread(bundle["models"]["life_exp"], user_input)
-hale_pred, hale_lo, hale_hi = predict_with_spread(bundle["models"]["hale"], user_input)
+life_pred, life_lo, life_hi = predict_with_spread("life_exp", user_input[0])
+hale_pred, hale_lo, hale_hi = predict_with_spread("hale", user_input[0])
 
 # ---------- メイン画面 ----------
 st.title("🏃 長寿予測アプリ")
@@ -151,18 +182,19 @@ with st.expander("🔍 モデルについて (特徴量重要度・評価結果)
           "diabetes": "糖尿病有病率", "obesity": "肥満率", "raised_bp": "高血圧率",
           "gdp_pc": "GDP 1人あたり", "health_exp_pc": "医療費 1人あたり"}
     for target, label in [("life_exp", "期待寿命モデル"), ("hale", "健康期待寿命モデル")]:
-        imp = bundle["feature_importances"][target]
+        imp = meta["feature_importances"][target]
         imp_df = pd.DataFrame({"特徴量": [ja.get(k, k) for k in imp], "重要度": list(imp.values())})
         st.markdown(f"**{label}**")
         st.bar_chart(imp_df.set_index("特徴量"))
     for target in ["life_exp", "hale"]:
-        m = bundle["metrics"][target]
+        m = meta["metrics"][target]
         st.write(
             f"- {target}: 学習データ {m['n_train']} 地域 / "
             f"交差検証 MAE: **{m['cv_mae']:.2f} 年** (ベースライン: {m['baseline_mae']:.2f} 年) / "
             f"R²: {m['cv_r2']:.2f} / params: {m['best_params']}"
         )
-    st.write("モデル: scikit-learn RandomForestRegressor (GridSearchCV 5-fold)")
+    st.write("モデル: scikit-learn RandomForestRegressor (GridSearchCV 5-fold) で学習。"
+             "推論は sklearn に依存しない自前 numpy 実装 (forests.npz の決定木構造を Walking)。")
     st.scatter_chart(country_table.rename(columns={
         "inactivity": "運動不足率", "life_exp": "期待寿命"}).dropna(subset=["運動不足率", "期待寿命"]),
         x="運動不足率", y="期待寿命", height=300)
